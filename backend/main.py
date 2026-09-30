@@ -46,6 +46,8 @@ async def lifespan(app: FastAPI):
     logger.info("Warming up facenet-pytorch (MTCNN + InceptionResnetV1) …")
     try:
         from routers.auth import _mtcnn, _resnet  # noqa: F401 — import triggers model init
+import utils.transport
+import utils.session
         logger.info("facenet-pytorch models ready (device: %s).", next(_resnet.parameters()).device)
     except Exception as exc:
         logger.warning("facenet-pytorch warm-up failed (non-fatal): %s", exc)
