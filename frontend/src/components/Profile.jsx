@@ -1,10 +1,23 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { getProfile, updateProfile, deleteAccount, updateFace, getErrorMessage } from '../services/api';
-import { useAuth } from '../App';
-import BlinkDetector from './BlinkDetector';
+import { useAuth } from '../context/AuthContext';
+// The capture components pull in MediaPipe FaceMesh, which is the bulk of the
+// JavaScript on this page and is useless until the camera step. Loading them
+// lazily keeps it out of the initial bundle, so the phone-number form paints
+// without waiting for a face-tracking library.
+const FaceEnroll = lazy(() => import('./FaceEnroll'));
+
+/** Placeholder while the face-tracking chunk downloads. */
+const CaptureLoading = () => (
+    <div className="stage-loading" role="status" aria-live="polite">
+        <span className="spinner" style={{ width: 28, height: 28, borderWidth: 3 }} />
+        <span>Loading camera…</span>
+    </div>
+);
+import { ENROLL_STEPS } from '../utils/enrollSteps';
 import ConfirmDialog from './ConfirmDialog';
 
-const TOTAL_IMAGES = 3;
+const TOTAL_IMAGES = ENROLL_STEPS.length;
 
 const Profile = () => {
     const { handleLogout } = useAuth();
@@ -19,9 +32,12 @@ const Profile = () => {
     const [editLoading, setEditLoading] = useState(false);
 
     const [isUpdatingFace, setIsUpdatingFace] = useState(false);
-    const [faceCaptureCount, setFaceCaptureCount] = useState(0);
-    const [faceImages, setFaceImages] = useState([]);
+    // One slot per enrolment pose, mirroring registration so re-enrolment
+    // produces a template of the same quality.
+    const [faceShots, setFaceShots] = useState(() => ENROLL_STEPS.map(() => null));
+    const [faceIndex, setFaceIndex] = useState(0);
     const [faceLoading, setFaceLoading] = useState(false);
+
 
     const setError = (text) => setAlert({ type: 'error', text });
     const setSuccess = (text) => setAlert({ type: 'success', text });
@@ -57,14 +73,22 @@ const Profile = () => {
         }
     };
 
+    const resetFaceCapture = () => {
+        setFaceShots(ENROLL_STEPS.map(() => null));
+        setFaceIndex(0);
+    };
+
     const handleFaceCapture = (imageSrc) => {
-        setFaceImages((prev) => {
-            if (prev.length >= TOTAL_IMAGES) return prev;
-            const next = [...prev, imageSrc];
-            if (next.length === TOTAL_IMAGES) submitFaceUpdate(next);
-            return next;
-        });
-        setFaceCaptureCount((c) => Math.min(c + 1, TOTAL_IMAGES));
+        const next = [...faceShots];
+        next[faceIndex] = imageSrc;
+        setFaceShots(next);
+
+        const nextEmpty = next.findIndex((shot) => shot === null);
+        if (nextEmpty === -1) {
+            submitFaceUpdate(next);
+        } else {
+            setFaceIndex(nextEmpty);
+        }
     };
 
     const submitFaceUpdate = async (images) => {
@@ -74,12 +98,12 @@ const Profile = () => {
             await updateFace(images);
             setSuccess('Face ID updated successfully.');
             setIsUpdatingFace(false);
-            setFaceImages([]);
-            setFaceCaptureCount(0);
+            resetFaceCapture();
         } catch (err) {
+            // The server's enrolment gates can reject a set (too blurry, poses
+            // too alike). Clear the shots so the user simply recaptures.
             setError(getErrorMessage(err));
-            setFaceImages([]);
-            setFaceCaptureCount(0);
+            resetFaceCapture();
         } finally {
             setFaceLoading(false);
         }
@@ -108,10 +132,10 @@ const Profile = () => {
         </div>
     );
 
-    const inputCls = "w-full bg-slate-700/50 border border-slate-600/50 rounded-xl px-4 py-3 text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-primary-500/50 transition-all";
+    const inputCls = "w-full bg-slate-700/50 border border-slate-600/50 rounded-xl px-4 py-3 text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-primary-500/50 transition-all";
 
     return (
-        <div className="bg-slate-800/60 backdrop-blur-sm border border-slate-700/50 rounded-2xl p-8 shadow-2xl animate-slide-up">
+        <div className="w-full max-w-md lg:max-w-3xl mx-auto bg-slate-800/60 backdrop-blur-sm border border-slate-700/50 rounded-2xl p-6 sm:p-8 shadow-2xl animate-slide-up">
             {confirm && <ConfirmDialog {...confirm} onCancel={() => setConfirm(null)} />}
 
             {/* Header */}
@@ -143,23 +167,29 @@ const Profile = () => {
                 <div>
                     <h3 className="font-semibold text-white mb-3">Update Face ID</h3>
                     <div className="capture-dots">
-                        {Array.from({ length: TOTAL_IMAGES }).map((_, i) => (
-                            <div key={i} className={`capture-dot ${i < faceCaptureCount ? 'capture-dot--filled' : ''}`} />
+                        {ENROLL_STEPS.map((pose, i) => (
+                            <div
+                                key={pose.id}
+                                className={`capture-dot ${faceShots[i] ? 'capture-dot--filled' : ''} ${!faceShots[i] && i === faceIndex ? 'capture-dot--active' : ''}`}
+                            />
                         ))}
                     </div>
-                    {faceLoading ? (
-                        <div className="flex flex-col items-center gap-3 py-6">
-                            <div className="spinner" style={{ width: 32, height: 32, borderWidth: 3 }} />
-                            <span className="text-slate-400 text-sm">Processing…</span>
-                        </div>
-                    ) : (
-                        <BlinkDetector key={faceCaptureCount} onBlinkDetected={handleFaceCapture} disabled={faceCaptureCount >= TOTAL_IMAGES} autoCapture={faceCaptureCount > 0} />
-                    )}
-                    <p className="text-center text-slate-400 text-sm mt-2">
-                        {['Blink to capture image 1/3', 'Blink for image 2/3', 'Last one — blink for 3/3', 'Processing…'][Math.min(faceCaptureCount, 3)]}
-                    </p>
+                    <Suspense fallback={<CaptureLoading />}>
+                        <FaceEnroll
+                            step={ENROLL_STEPS[faceIndex]}
+                            stepIndex={faceIndex}
+                            totalSteps={TOTAL_IMAGES}
+                            onCaptured={handleFaceCapture}
+                            busy={faceLoading}
+                        />
+                    </Suspense>
                     {!faceLoading && (
-                        <button onClick={() => { setIsUpdatingFace(false); setFaceImages([]); setFaceCaptureCount(0); }} className="mt-3 w-full py-2 rounded-xl border border-slate-600 text-slate-400 hover:bg-slate-700 transition-all text-sm">Cancel</button>
+                        <button
+                            onClick={() => { setIsUpdatingFace(false); resetFaceCapture(); }}
+                            className="mt-3 w-full py-2 rounded-xl border border-slate-600 text-slate-400 hover:bg-slate-700 transition-all text-sm"
+                        >
+                            Cancel
+                        </button>
                     )}
                 </div>
 
@@ -205,7 +235,7 @@ const Profile = () => {
                     </div>
                     <button onClick={requestDelete} className="w-full py-2.5 rounded-xl bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/20 font-medium transition-all text-sm mb-3">Delete Account</button>
                     <div className="border-t border-slate-700 pt-3">
-                        <button onClick={handleLogout} className="w-full py-2 text-sm text-slate-500 hover:text-slate-300 transition-colors">Logout</button>
+                        <button onClick={handleLogout} className="w-full py-2 text-sm text-slate-400 hover:text-slate-300 transition-colors">Logout</button>
                     </div>
                 </>
             )}
