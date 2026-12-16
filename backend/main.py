@@ -183,6 +183,8 @@ async def root():
 async def health():
     from core import face as face_mod, liveness
 
+import utils.transport
+import utils.session
     db_conn = db.get_db()
     return {
         "status": "ok" if db_conn is not None else "degraded",
